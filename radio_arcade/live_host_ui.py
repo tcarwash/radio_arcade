@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QFormLayout,
 
 from .live_games import GAMES
 from .live_presets import PRESETS, DEFAULT_PRESET, LEGACY_TIMING
+from .live_propagation import OVERRIDE_PRESETS
 
 
 class LiveHostSetupDialog(QDialog):
@@ -58,6 +59,10 @@ class LiveHostSetupDialog(QDialog):
         self.bands=QLineEdit()
         self.bands.setPlaceholderText('Optional: 40m, 20m, 2m')
         form.addRow('Band ballot choices',self.bands)
+        self.prop_override=QComboBox()
+        for key,(label,_) in OVERRIDE_PRESETS.items():
+            self.prop_override.addItem(label,key)
+        form.addRow('Band Weather Override',self.prop_override)
         self.note=QLabel('No RF is transmitted by the receive-only host. Presets do not change SDR schedules.')
         self.note.setWordWrap(True)
         self.note.setStyleSheet('color:#92B1C7')
@@ -94,4 +99,5 @@ class LiveHostSetupDialog(QDialog):
                     vote_minutes=self.vote.value(),reveal_seconds=self.reveal.value(),
                     duration_minutes=self.duration.value() or None,
                     mode=self.mode.currentData(),game=self.game.currentData(),
-                    bands=[b.strip() for b in self.bands.text().split(',') if b.strip()])
+                    bands=[b.strip() for b in self.bands.text().split(',') if b.strip()],
+                    prop_override=self.prop_override.currentData())

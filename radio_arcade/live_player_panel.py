@@ -11,6 +11,7 @@ from .live_round_codes import split_code,code_hint
 from .live_extended import reconstruct
 from .live_geo_client import GeoMapWidget
 from .live_dx_profile import configured_grid
+from .live_presentation import weather_pill_model, streak_badge_model
 
 class LivePlayerPanel(QFrame):
     open_settings=Signal()
@@ -39,9 +40,19 @@ class LivePlayerPanel(QFrame):
             QPushButton#send-answer:disabled{background:#191927;color:#92AAB6;border-color:#30304a}
             QPushButton:focus,QLineEdit:focus{border:2px solid #FFD074}''')
         root=QVBoxLayout(self);root.setSpacing(9)
+        header_row=QHBoxLayout();header_row.setSpacing(8)
         title=QLabel('🎮  YOUR GAME CONTROLLER')
         title.setStyleSheet('font-size:16px;font-weight:900;color:#46E7B6')
-        root.addWidget(title)
+        header_row.addWidget(title,1)
+        self.weather_pill=QLabel('')
+        self.weather_pill.setObjectName('arcade-weather-pill')
+        self.weather_pill.setVisible(False)
+        header_row.addWidget(self.weather_pill)
+        self.streak_badge=QLabel('')
+        self.streak_badge.setObjectName('arcade-streak-badge')
+        self.streak_badge.setVisible(False)
+        header_row.addWidget(self.streak_badge)
+        root.addLayout(header_row)
         line=QHBoxLayout();root.addLayout(line)
         self.input=QLineEdit();self.input.setObjectName('arcade-live-code')
         self.input.setAccessibleName('Game code');self.input.setPlaceholderText('Game code from the show')
@@ -151,8 +162,37 @@ class LivePlayerPanel(QFrame):
         self._show_inputs(self.game=='dx_checkin')
         return True
 
+    def update_live_status(self, data):
+        pill = weather_pill_model(data)
+        if pill:
+            styles = {
+                'normal': 'background:#1e293b;color:#cbd5e1;border:1px solid #475569;',
+                'storm': 'background:#451a03;color:#fbbf24;border:1px solid #f59e0b;',
+                'flare': 'background:#450a0a;color:#f87171;border:1px solid #ef4444;',
+                'flux': 'background:#064e3b;color:#34d399;border:1px solid #10b981;',
+                'quiet': 'background:#0c253d;color:#60a5fa;border:1px solid #3b82f6;',
+            }
+            self.weather_pill.setText(pill['text'])
+            self.weather_pill.setStyleSheet(
+                f"border-radius:12px;padding:3px 10px;font-size:11px;font-weight:800;{styles.get(pill['theme'], styles['normal'])}"
+            )
+            self.weather_pill.setVisible(True)
+        else:
+            self.weather_pill.setVisible(False)
+        streak = streak_badge_model(data, getattr(self.engine, 'callsign', None))
+        if streak:
+            self.streak_badge.setText(streak['text'])
+            self.streak_badge.setStyleSheet(
+                'background:#312e81;color:#fde047;border:1px solid #eab308;'
+                'border-radius:12px;padding:3px 10px;font-size:11px;font-weight:900;'
+            )
+            self.streak_badge.setVisible(True)
+        else:
+            self.streak_badge.setVisible(False)
+
     def apply_cue(self,cue):
         if not cue:return
+        self.update_live_status(cue)
         self.distance_capable=bool(cue.get("distance_scoring") or self.game=="qrp")
         self.grid_line.setVisible(self.game=='dx_checkin' or bool(configured_grid(self.engine) and self.distance_capable))
         if cue.get('prompt'):self.prompt.setText(str(cue['prompt']))

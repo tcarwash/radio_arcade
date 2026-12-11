@@ -11,10 +11,14 @@ import time
 from .wire import Kind, Packet
 from .live_round_codes import new_typed_code, next_candidate, NONCE_SIZE, split_code
 from .live_extended import make_descriptor,format_extended
-from .live_geography import clue_for, map_points, mode_for_code, markers_for_code
+from .live_geography import clue_for, map_points, mode_for_code, markers_for_code, is_near_grey_line
 from .live_dx import encode_grid, decode_grid, distance_km, dx_points, valid_position
 from .live_presets import resolve_timing
-from .live_progression import multiplier, team_for, earned_badges, barricade, ACTIONS, TEAMS, BARRICADE_PROMPT, SKY_SHAPES
+from .live_progression import (
+    multiplier, team_for, earned_badges, barricade, ACTIONS, TEAMS,
+    BARRICADE_PROMPT, SKY_SHAPES, PlayerStreak, compute_round_points,
+)
+from .live_propagation import PropagationState, OVERRIDE_PRESETS, override_state, fetch_noaa_state
 
 TRIVIA = 20
 POINTS = 100
@@ -23,7 +27,7 @@ REVEAL_SECONDS = 90
 GEO_RECENT_ROUNDS = 40
 # Pinned NCVEC public-domain pools, excluding figure-dependent questions.
 # The ordering is frozen because extended codes reconstruct questions offline.
-from .live_trivia_bank import trivia_questions,TRIVIA_PERMUTATIONS
+from .live_trivia_bank import trivia_questions, TRIVIA_PERMUTATIONS, select_trivia_index
 QUESTIONS = trivia_questions()
 
 def submission(source, code, answer, grid=None):
@@ -34,8 +38,8 @@ def submission(source, code, answer, grid=None):
 
 # A game supplies a title, round generator, and scoring rule. The transport
 # knows only the round code and A-D choice; it does not know the game rules.
-def trivia_round(seen):
-    index = random.choice([i for i in range(len(QUESTIONS)) if i not in seen] or list(range(len(QUESTIONS))))
+def trivia_round(seen, *, prop_state=None):
+    index = select_trivia_index(seen, prop_state=prop_state)
     order = list(random.choice(TRIVIA_PERMUTATIONS))
     return index, QUESTIONS[index][0], [QUESTIONS[index][1+i] for i in order], order.index(0)
 
@@ -68,8 +72,9 @@ TEAM_ACTIVITY_SECONDS = 60 * 60
 
 
 class LiveGames:
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, *, prop_fetcher=None):
         self.clock = clock
+        self.prop_fetcher = prop_fetcher
         self.lock = threading.RLock()
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -122,6 +127,7 @@ class LiveGames:
                 "vote_minutes": "INTEGER NOT NULL DEFAULT 10",
                 "reveal_seconds": "INTEGER NOT NULL DEFAULT 90",
                 "timing_preset": "TEXT NOT NULL DEFAULT 'custom'",
+                "prop_override": "TEXT",
             })
             self._migrate("live_rounds", {
                 "game_key": "TEXT NOT NULL DEFAULT 'trivia'",
@@ -130,6 +136,7 @@ class LiveGames:
                 "options": "TEXT",
                 "winners": "TEXT",
                 "descriptor": "INTEGER",
+                "prop_packed": "INTEGER",
             })
 
     def _migrate(self, table, columns):
@@ -138,6 +145,35 @@ class LiveGames:
             if name not in present:
                 self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
+    def _resolve_prop(self, event=None) -> PropagationState:
+        override = event["prop_override"] if event and "prop_override" in event.keys() else None
+        if override and override != "live":
+            preset = override_state(override)
+            if preset is not None:
+                return preset
+        if self.prop_fetcher is not None:
+            return self.prop_fetcher()
+        if override == "live":
+            return fetch_noaa_state()
+        return PropagationState()
+
+    def _round_prop(self, r) -> PropagationState:
+        if r is not None and "prop_packed" in r.keys() and r["prop_packed"] is not None:
+            return PropagationState.unpack_int(r["prop_packed"])
+        return PropagationState()
+
+    def set_prop_override(self, mode: str | None) -> PropagationState:
+        if mode is not None and mode not in OVERRIDE_PRESETS:
+            raise ValueError(f"Unknown band weather override: {mode!r}")
+        with self.lock, self.db:
+            e, r = self._active()
+            if not e or e["ended"] is not None:
+                raise ValueError("No active live event")
+            self.db.execute("UPDATE live_events SET prop_override=? WHERE id=?", (mode, e["id"]))
+            prop = self._resolve_prop(self._event())
+            if r is not None and r["revealed"] is None:
+                self.db.execute("UPDATE live_rounds SET prop_packed=? WHERE code=?", (prop.pack_int(), r["code"]))
+            return prop
     def _event(self):
         return self.db.execute("SELECT * FROM live_events ORDER BY started DESC,rowid DESC LIMIT 1").fetchone()
 
@@ -193,6 +229,7 @@ class LiveGames:
 
     def _new_round(self, event, game_key, options=None):
         eid = event["id"]
+        prop_state = self._resolve_prop(event)
         if game_key == "dx_checkin":
             index,prompt,choices,correct=-1,'Transmit your station grid. Furthest reception wins.',[], -1
             minutes=event['minutes']
@@ -200,6 +237,10 @@ class LiveGames:
             # Code first: its nibble/nonce reconstructs the four map markers
             # in a receive-only standalone or Ragtime client without RF.
             index, prompt, choices, correct = -1, "", [], -1
+            minutes = event["minutes"]
+        elif game_key == "trivia":
+            seen = {r[0] for r in self.db.execute("SELECT question FROM live_rounds WHERE event=? AND game_key=?", (eid, game_key))}
+            index, prompt, choices, correct = trivia_round(seen, prop_state=prop_state)
             minutes = event["minutes"]
         elif game_key in GAMES:
             seen = {r[0] for r in self.db.execute("SELECT question FROM live_rounds WHERE event=? AND game_key=?", (eid, game_key))}
@@ -233,13 +274,15 @@ class LiveGames:
         if event["ends_at"] is not None:
             deadline = min(deadline, event["ends_at"])
         self.db.execute("""INSERT INTO live_rounds
-            (code,event,question,choices,correct,deadline,revealed,game_key,prompt,ordinal,options,descriptor)
-            VALUES(?,?,?,?,?,?,NULL,?,?,?,?,?)""",
-            (code,eid,index,json.dumps(choices),correct,deadline,game_key,prompt,ordinal,json.dumps(options) if options else None,descriptor))
+            (code,event,question,choices,correct,deadline,revealed,game_key,prompt,ordinal,options,descriptor,prop_packed)
+            VALUES(?,?,?,?,?,?,NULL,?,?,?,?,?,?)""",
+            (code,eid,index,json.dumps(choices),correct,deadline,game_key,prompt,ordinal,json.dumps(options) if options else None,descriptor,prop_state.pack_int()))
 
     def start(self, minutes=None, *, mode="fixed", game="trivia",
               duration_minutes=None, bands=(), vote_minutes=None, reveal_seconds=None,
-              preset=None):
+              preset=None, prop_override=None):
+        if prop_override is not None and prop_override not in OVERRIDE_PRESETS:
+            raise ValueError(f"Unknown band weather override: {prop_override!r}")
         # Positional `minutes` and optional explicit times still behave as
         # before. Only a caller opting into a preset changes the defaults.
         timing=resolve_timing(preset,round_minutes=minutes,
@@ -263,11 +306,11 @@ class LiveGames:
             eid = secrets.token_hex(8)
             now = self.clock()
             self.db.execute("""INSERT INTO live_events
-                (id,started,ended,minutes,mode,game_key,ends_at,bands,band,vote_minutes,reveal_seconds,timing_preset)
-                VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?)""",
+                (id,started,ended,minutes,mode,game_key,ends_at,bands,band,vote_minutes,reveal_seconds,timing_preset,prop_override)
+                VALUES(?,?,NULL,?,?,?,?,?,?,?,?,?,?)""",
                 (eid,now,minutes,mode,game,now+duration_minutes*60 if duration_minutes is not None else None,
                  json.dumps(bands),bands[0] if bands else None,vote_minutes,reveal_seconds,
-                 preset or 'custom'))
+                 preset or 'custom',prop_override))
             self._new_round(self._event(),game)
 
     def _counts(self, r):
@@ -650,26 +693,89 @@ class LiveGames:
             if self._entry_wins(row,row['callsign'],row['answer']):stats(row['callsign'])['team_wins']+=1
         return {c:dict(**v,team=team_for(c),badges=earned_badges(v)) for c,v in profiles.items()}
 
-    def _scores(self,event=None):
-        sql = """SELECT a.code,a.callsign,a.answer,r.game_key,r.correct,r.winners FROM live_entries a
-            JOIN live_rounds r ON a.code=r.code WHERE r.revealed IS NOT NULL
-            AND r.game_key NOT IN ('game_vote','band_vote')"""
+    def _geo_high_flux_bonus(self, r, call: str, prop: PropagationState) -> int:
+        if prop.code != "HIGH_FLUX":
+            return 0
+        km = self._best_answer_km(r["code"], call)
+        if km is not None and km >= 5000:
+            return 25
+        winners = self._winners(r)
+        if winners:
+            code_hex = f'{r["code"]:04X}'
+            marker = markers_for_code(code_hex)[winners[0]]
+            if is_near_grey_line(marker.lat, marker.lon, r["deadline"]):
+                return 25
+        return 0
+
+    def _compute_streaks_and_rounds(self, event=None):
+        """Evaluate revealed non-voting rounds chronologically for streaks & scoring breakdowns."""
+        sql = """SELECT r.* FROM live_rounds r
+            JOIN live_events e ON e.id=r.event
+            WHERE r.revealed IS NOT NULL AND r.game_key NOT IN ('game_vote','band_vote')"""
         args = []
         if event:
             sql += " AND r.event=?"
             args.append(event)
-        totals = {}
-        for row in self.db.execute(sql,args):
-            if self._entry_wins(row,row["callsign"],row["answer"]):
-                totals[row["callsign"]] = totals.get(row["callsign"],0)+self._answer_points(row["code"],row["callsign"])
-        dx_sql="SELECT code FROM live_rounds WHERE game_key='dx_checkin' AND revealed IS NOT NULL"
-        dx_params=[]
-        if event:
-            dx_sql+=' AND event=?';dx_params.append(event)
-        for row in self.db.execute(dx_sql,dx_params):
-            for entry in self._dx_leaders(row['code']):
-                call=entry['callsign']
-                totals[call]=totals.get(call,0)+entry['points']
+        sql += " ORDER BY e.rowid, r.ordinal, r.deadline"
+        totals: dict[str, int] = {}
+        streaks_by_event: dict[str, dict[str, PlayerStreak]] = {}
+        round_breakdowns: dict[int, dict[str, dict]] = {}
+        for r in self.db.execute(sql, args):
+            eid = r["event"]
+            est = streaks_by_event.setdefault(eid, {})
+            prop = self._round_prop(r)
+            prop_mult = prop.multiplier
+            key = r["game_key"]
+            breakdowns: dict[str, dict] = {}
+            round_participants: set[str] = set()
+            if key == "dx_checkin":
+                leaders = self._dx_leaders(r["code"])
+                dx_points_map = {x["callsign"]: x["points"] for x in leaders}
+                checkins = [x["callsign"] for x in self.db.execute("SELECT callsign FROM live_dx_checkins WHERE code=?", (r["code"],))]
+                for call in checkins:
+                    round_participants.add(call)
+                    st = est.setdefault(call, PlayerStreak())
+                    if call in dx_points_map:
+                        st.record(True)
+                        bd = compute_round_points(dx_points_map[call], st, prop_mult)
+                    else:
+                        st.record(False)
+                        bd = compute_round_points(0, st, prop_mult)
+                    bd["sfi"] = prop.sfi
+                    bd["kp"] = prop.kp
+                    breakdowns[call] = bd
+                    if bd["total"] > 0:
+                        totals[call] = totals.get(call, 0) + bd["total"]
+            else:
+                rows = self.db.execute("SELECT callsign,answer FROM live_entries WHERE code=?", (r["code"],)).fetchall()
+                for row in rows:
+                    call = row["callsign"]
+                    round_participants.add(call)
+                    st = est.setdefault(call, PlayerStreak())
+                    won = self._entry_wins(r, call, row["answer"])
+                    if won:
+                        st.record(True)
+                        base = self._answer_points(r["code"], call)
+                        if key == "geography":
+                            base += self._geo_high_flux_bonus(r, call, prop)
+                        bd = compute_round_points(base, st, prop_mult)
+                    else:
+                        st.record(False)
+                        bd = compute_round_points(0, st, prop_mult)
+                    bd["sfi"] = prop.sfi
+                    bd["kp"] = prop.kp
+                    breakdowns[call] = bd
+                    if bd["total"] > 0:
+                        totals[call] = totals.get(call, 0) + bd["total"]
+            # Reset streak for any previously active player in this event who missed the round
+            for call, st in est.items():
+                if call not in round_participants:
+                    st.record(False)
+            round_breakdowns[r["code"]] = breakdowns
+        return totals, streaks_by_event, round_breakdowns
+
+    def _scores(self,event=None):
+        totals, _, _ = self._compute_streaks_and_rounds(event)
         return [dict(callsign=c,points=n) for c,n in sorted(totals.items(),key=lambda x:(-x[1],x[0]))[:100]]
 
     def _last_revealed_result(self, event_id):
@@ -722,16 +828,24 @@ class LiveGames:
         else:
             answer='No winning answer'
         # Derive per-round awards from the same scoring rules as the cumulative leaderboard.
+        _, _, round_breakdowns = self._compute_streaks_and_rounds(event_id)
+        breakdowns = round_breakdowns.get(r['code'], {})
+        prop = self._round_prop(r)
         if key=='dx_checkin':
-            earned={x['callsign']:x['points'] for x in leaders}
             rows=self.db.execute('SELECT callsign FROM live_dx_checkins WHERE code=?',(r['code'],))
-            awards=[dict(callsign=x['callsign'],points=earned.get(x['callsign'],0)) for x in rows]
         else:
             rows=self.db.execute('SELECT callsign,answer FROM live_entries WHERE code=?',(r['code'],))
-            awards=[dict(callsign=x['callsign'],points=self._answer_points(r['code'],x['callsign']) if self._entry_wins(r,x['callsign'],x['answer']) else 0) for x in rows]
+        awards=[]
+        breakdown={}
+        for x in rows:
+            call = x['callsign']
+            bd = breakdowns.get(call) or compute_round_points(0, 0, prop.multiplier)
+            awards.append(dict(callsign=call, points=bd['total']))
+            breakdown[call] = bd
         awards.sort(key=lambda x:(-x['points'],x['callsign']))
         return dict(code=code,game_key=key,title=GAMES[key][0],question=question,
-                    answer=answer,revealed_at=r['revealed'],awards=awards)
+                    answer=answer,revealed_at=r['revealed'],awards=awards,
+                    breakdown=breakdown,prop=prop.to_dict())
 
     def _recent_event(self):
         """Public scoreboard from the most recently *completed* event only."""
@@ -813,11 +927,15 @@ class LiveGames:
     def snapshot(self, *, include_records=False):
         with self.lock:
             e,r = self._active()
+            prop = self._round_prop(r) if r else (self._resolve_prop(e) if e else PropagationState())
+            _, streaks_by_event, _ = self._compute_streaks_and_rounds(e["id"]) if e else ({}, {}, {})
+            event_streaks = {c: st.to_dict() for c, st in streaks_by_event.get(e["id"], {}).items()} if e else {}
             result = dict(active=bool(e and e["ended"] is None),round=None,
                           recent_event=self._recent_event(),profiles=self._profiles(),
                           all_time=self._scores(),game=self._scores(e["id"]) if e else [],
                           mode=e["mode"] if e else None,band=e["band"] if e else None,
                           bands=json.loads(e["bands"]) if e else [],ends_at=e["ends_at"] if e else None,
+                          prop=prop.to_dict(),streaks=event_streaks,
                           last_result=self._last_revealed_result(e['id']) if e else None,
                           timing=(dict(preset=e['timing_preset'],round_minutes=e['minutes'],
                                        vote_minutes=e['vote_minutes'],reveal_seconds=e['reveal_seconds']) if e else None),
@@ -871,9 +989,12 @@ class LiveGames:
                     **({'dx':dict(leaders=self._dx_leaders(r['code']),
                                   checked_in=len(entries),
                                   located=len(self._dx_leaders(r['code'])),
-                                  self_reported=True)} if key=='dx_checkin' else {}),
+                                  self_reported=True,
+                                  sfi=prop.sfi,
+                                  kp=prop.kp)} if key=='dx_checkin' else {}),
                     **({"geo":dict(mode=mode_for_code(f'{r["code"]:04X}'),
                                    markers=map_points(f'{r["code"]:04X}'),
+                                   show_grey_line=prop.code=='HIGH_FLUX',
                                    **({"answer":winners[0],"country":markers_for_code(f'{r["code"]:04X}')[winners[0]].answer} if revealed and len(winners)==1 else {}))} if key == 'geography' else {}),
                     **({"winners":winners,"correct":winners[0] if len(winners)==1 and key not in ('dx_checkin','barricade','qrp') else -1,"counts":self._counts(r)} if revealed else {}))
             return result

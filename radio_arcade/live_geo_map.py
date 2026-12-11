@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QPainterPath, QPen, QPolygonF, QLinearGradient
 
 from .games.world_geo import region_polygon_parts
-from .live_geography import PALETTE
+from .live_geography import PALETTE, grey_line_points
 
 
 def point_xy(lat,lon,rect):
@@ -28,7 +28,7 @@ def marker_from_xy(x,y,rect,markers,*,max_distance_px=34):
     return min(found)[1] if found else None
 
 
-def paint_geo_map(p,rect,markers,*,reveal=None,selected=None,show_labels=True):
+def paint_geo_map(p,rect,markers,*,reveal=None,selected=None,show_labels=True,show_grey_line=False,grey_line=None):
     """Paint a self-contained map rectangle; never infer correct answer."""
     p.save()
     p.setRenderHint(p.RenderHint.Antialiasing,True)
@@ -55,6 +55,21 @@ def paint_geo_map(p,rect,markers,*,reveal=None,selected=None,show_labels=True):
             points=[point_xy(lat,lon,rect) for lon,lat in ring]
             if len(points)>=3:
                 p.drawPolygon(QPolygonF(points))
+    if show_grey_line:
+        pts = grey_line if grey_line is not None else grey_line_points()
+        if len(pts) >= 2:
+            path = QPainterPath()
+            first = point_xy(pts[0][0], pts[0][1], rect)
+            path.moveTo(first)
+            for lat, lon in pts[1:]:
+                cur = point_xy(lat, lon, rect)
+                if abs(cur.x() - path.currentPosition().x()) < rect.width() * 0.5:
+                    path.lineTo(cur)
+                else:
+                    path.moveTo(cur)
+            p.setPen(QPen(QColor('#FFCB67'), 2.0, Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
     for i,m in enumerate(markers[:4]):
         letter=m.get('letter',chr(65+i))
         colour=QColor(PALETTE[i])

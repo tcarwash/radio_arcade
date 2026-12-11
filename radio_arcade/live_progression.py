@@ -1,5 +1,6 @@
 """Shared progression rules. No network lookups or additional transmissions."""
 from __future__ import annotations
+from dataclasses import dataclass
 import math
 import re
 
@@ -82,6 +83,66 @@ def _barricade_health(counts):
 def earned_badges(stats):
     return [dict(id=k,emoji=emoji,title=title) for k,emoji,title,n,field in BADGES
             if stats.get(field,0)>=n]
+
+
+def streak_multiplier(streak: int) -> float:
+    """Consecutive-round streak multiplier: 1.0x for 0-1, +0.1x per round up to 2.0x."""
+    n = max(0, int(streak))
+    if n <= 1:
+        return 1.0
+    return round(min(2.0, 1.0 + 0.1 * (n - 1)), 2)
+
+
+@dataclass
+class PlayerStreak:
+    """Track consecutive valid/correct round submissions for a player."""
+
+    current_streak: int = 0
+    best_streak: int = 0
+
+    def record(self, correct: bool) -> int:
+        if correct:
+            self.current_streak += 1
+            if self.current_streak > self.best_streak:
+                self.best_streak = self.current_streak
+        else:
+            self.current_streak = 0
+        return self.current_streak
+
+    def multiplier(self) -> float:
+        return streak_multiplier(self.current_streak)
+
+    def badge_text(self) -> str | None:
+        if self.current_streak < 2:
+            return None
+        return f"STREAK {self.current_streak} ({self.multiplier():.1f}x)"
+
+    def to_dict(self) -> dict:
+        return {
+            "current_streak": self.current_streak,
+            "best_streak": self.best_streak,
+            "multiplier": self.multiplier(),
+            "badge_text": self.badge_text(),
+        }
+
+
+def compute_round_points(
+    base_points: float,
+    streak: int | PlayerStreak = 0,
+    prop_mult: float = 1.0,
+) -> dict:
+    """Combine base points, streak multiplier, and propagation multiplier."""
+    streak_val = streak.current_streak if isinstance(streak, PlayerStreak) else max(0, int(streak))
+    s_mult = streak.multiplier() if isinstance(streak, PlayerStreak) else streak_multiplier(streak_val)
+    p_mult = float(prop_mult)
+    total = round(float(base_points) * s_mult * p_mult)
+    return {
+        "base": round(float(base_points)),
+        "streak": streak_val,
+        "streak_mult": s_mult,
+        "prop_mult": p_mult,
+        "total": total,
+    }
 
 
 # Each shape defines its star positions and the connections that light up.

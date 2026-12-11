@@ -145,3 +145,36 @@ class RevealCelebration:
         pages=max(1,math.ceil(len(awards)/8))
         index=min(pages-1,int(max(0,self.clock()-self.started)/4))
         return awards[index*8:(index+1)*8],index+1,pages
+
+
+def weather_pill_model(data):
+    """Return normalized Band Weather Pill metadata from a snapshot or cue."""
+    prop = (data or {}).get('prop')
+    if not isinstance(prop, dict):
+        return None
+    return {
+        'text': prop.get('pill_text') or f"SFI {prop.get('sfi', 100)} · Kp {prop.get('kp', 2)} · {prop.get('label', 'NORMAL 1x')}",
+        'theme': prop.get('theme', 'normal'),
+        'modifier': prop.get('modifier', 'NORMAL'),
+        'multiplier': prop.get('multiplier', 1.0),
+        'simulated': bool(prop.get('simulated', False)),
+    }
+
+
+def streak_badge_model(data, callsign=None):
+    """Return Streak Badge metadata when current_streak >= 2, else None."""
+    streaks = (data or {}).get('streaks') or {}
+    call = str(callsign or '').strip().upper()
+    info = streaks.get(call) if call else None
+    if not isinstance(info, dict):
+        return None
+    count = int(info.get('current_streak', 0) or 0)
+    if count < 2:
+        return None
+    mult = float(info.get('multiplier', 1.0) or 1.0)
+    return {
+        'current_streak': count,
+        'best_streak': int(info.get('best_streak', count) or count),
+        'multiplier': mult,
+        'text': info.get('badge_text') or f"STREAK {count} ({mult:.1f}x)",
+    }

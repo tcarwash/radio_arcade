@@ -51,6 +51,35 @@ def public_cue(snapshot):
         cue['battle']=round_data['battle']
     if round_data.get('geo'):
         cue['geography'] = round_data['geo']
+    if snapshot.get('prop'):
+        cue['prop'] = snapshot['prop']
+    if snapshot.get('streaks'):
+        cue['streaks'] = snapshot['streaks']
     if revealed and 'winners' in round_data and game_key not in ('dx_checkin','barricade','qrp'):
         cue['winning_choices']=[int(i) for i in round_data['winners']]
     return cue
+
+
+STREAK_MILESTONES = (3, 5, 10)
+
+
+def visual_cues(previous, current, *, callsign=None):
+    """Return UI visual cue descriptors for propagation theme changes and streak milestones."""
+    cues = []
+    prev_theme = ((previous or {}).get('prop') or {}).get('theme')
+    curr_prop = (current or {}).get('prop') or {}
+    curr_theme = curr_prop.get('theme')
+    if prev_theme is not None and curr_theme and curr_theme != prev_theme:
+        if curr_theme == 'storm':
+            cues.append({'event': 'storm', 'visual': 'amber_hud_flash', 'theme': 'storm'})
+        elif curr_theme == 'flare':
+            cues.append({'event': 'flare', 'visual': 'red_hud_pulse', 'banner': 'RADIO BLACKOUT', 'theme': 'flare'})
+        elif curr_theme == 'flux':
+            cues.append({'event': 'flux', 'visual': 'emerald_glow', 'theme': 'flux'})
+    call = str(callsign or '').strip().upper()
+    if call:
+        prev_s = int((((previous or {}).get('streaks') or {}).get(call) or {}).get('current_streak', 0) or 0)
+        curr_s = int((((current or {}).get('streaks') or {}).get(call) or {}).get('current_streak', 0) or 0)
+        if curr_s > prev_s and curr_s in STREAK_MILESTONES:
+            cues.append({'event': f'streak_{curr_s}', 'visual': 'streak_scale_pop', 'streak': curr_s})
+    return cues

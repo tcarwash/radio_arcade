@@ -168,6 +168,7 @@ def show_live_games(parent):
     def refresh():
         if parent.engine is not e:d.close();return
         data=e.live_games.snapshot();r=data["round"]
+        player.update_live_status(data)
         label,value=countdown(data);clock_label.setText(label+"  "+value)
         hosting=bool(data["active"] or host_toggle.isChecked())
         host_controls.setVisible(hosting)

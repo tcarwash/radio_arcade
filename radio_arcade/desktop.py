@@ -1110,7 +1110,16 @@ class ArcadeWindow(QMainWindow):
         self.link_dot = QLabel("●"); self.link_dot.setObjectName("statusDot")
         self.status_label = QLabel("Starting up"); self.status_label.setObjectName("statusText")
         pill_layout.addWidget(self.link_dot); pill_layout.addWidget(self.status_label)
+        self.reconnect_button = QPushButton("Reconnect")
+        self.reconnect_button.setToolTip("Reconnect to Data2G")
+        self.reconnect_button.setVisible(False)
+        self.reconnect_button.clicked.connect(lambda: self.connect_service(manual=True))
+        pill_layout.addWidget(self.reconnect_button)
         top_layout.addWidget(status_pill)
+        self._auto_reconnect_attempts = 0
+        self._reconnect_timer = QTimer(self)
+        self._reconnect_timer.setSingleShot(True)
+        self._reconnect_timer.timeout.connect(self._retry_data2g_connect)
         self.tx_activity = QLabel(""); self.tx_activity.setObjectName("muted")
         top_layout.addWidget(self.tx_activity)
         self.tx_toggle = QPushButton("TX ENABLED" if self.settings.tx_enabled else "TX DISABLED")
@@ -1984,7 +1993,8 @@ class ArcadeWindow(QMainWindow):
         self.settings.observer_mode = False
         if not self.settings.callsign:
             self.settings.callsign = "PLAYER"
-        self.settings.save()
+        # Do not overwrite a saved Data2G transport on disk when temporarily
+        # falling back to offline practice from a disconnected launch.
         self.chat_toggle.setChecked(False)
         self.selected_id = None
         self._table_list_initialized = False
@@ -2442,7 +2452,11 @@ class ArcadeWindow(QMainWindow):
         color = "#eeeeee" if self.settings.color_scheme == "monochrome" else "#61dfb8" if connected else "#e9ae65"
         self.link_dot.setStyleSheet(f"color: {color}; font-size:17px")
 
-    def connect_service(self):
+    def connect_service(self, *, manual: bool = False):
+        if manual:
+            self._auto_reconnect_attempts = 0
+        if self._reconnect_timer.isActive():
+            self._reconnect_timer.stop()
         if self._embedded_engine is not None:
             if self.unsubscribe:
                 self.unsubscribe(); self.unsubscribe = None
@@ -2453,6 +2467,7 @@ class ArcadeWindow(QMainWindow):
         if self.engine:
             self.engine.close(); self.engine = None
         self._connecting = True
+        self.reconnect_button.setVisible(False)
         self._delivery_status.clear(); self._action_errors.clear(); self._move_jobs.clear()
         self.settings_button.setEnabled(False)
         self._update_status("Connecting…", False)
@@ -2472,6 +2487,9 @@ class ArcadeWindow(QMainWindow):
         self._board_signature = None
         self.unsubscribe = engine.subscribe(lambda event: self._event_bridge.received.emit(event))
         offline = hasattr(engine.transport, "closed") and engine.transport.closed.is_set()
+        if not offline:
+            self._auto_reconnect_attempts = 0
+        self.reconnect_button.setVisible(offline and self.settings.transport != "practice")
         status_text = ("Offline · reconnect in settings" if offline else "Local practice · No RF"
                        if self.settings.transport == "practice" else "Data2G ready")
         if not offline and self.settings.transport != "practice":
@@ -2700,6 +2718,11 @@ class ArcadeWindow(QMainWindow):
         self._run(partial(self.engine.answer_cq, callsign, game), self._created_game)
         self.cq_dialog.close()
 
+    def _retry_data2g_connect(self):
+        if self.engine is not None or self._connecting or self.settings.transport == "practice":
+            return
+        self.connect_service()
+
     @Slot(str)
     def _connection_failed(self, error: str):
         self._connecting = False
@@ -2707,6 +2730,10 @@ class ArcadeWindow(QMainWindow):
         self._update_status("Offline · check settings", False)
         self.mode_label.setText(error)
         self.status_pill.setToolTip(error)
+        self.reconnect_button.setVisible(self.settings.transport != "practice")
+        if self.settings.transport != "practice" and self._auto_reconnect_attempts < 3:
+            self._auto_reconnect_attempts += 1
+            self._reconnect_timer.start(4000)
         self._show_session(None)
 
     def _open_notification(self):
