@@ -18,6 +18,7 @@ from .live_presentation import countdown, VoteMotion, AchievementFeed, Reception
 from .live_receivers import next_switch, read_status, sdr_grid
 from .live_geo_map import paint_geo_map
 from .live_sdr_minimap import paint_sdr_minimap
+from .live_propagation import PropagationState
 
 BG="#050509"; SURFACE="#141424"; PANEL="#1d1d32"; STROKE="#30304a"
 INK="#f5f7ff"; MUTED="#9292ae"; MINT="#46E7B6"; GOLD="#FFCB67"
@@ -26,6 +27,35 @@ ACCENTS=[MINT, BLUE, GOLD, PINK]
 
 
 from .live_progression import SKY_SHAPES
+
+_WEATHER_THEME_COLORS = {
+    'normal': ('#94A3B8', '#141B29'),
+    'storm': ('#FFB347', '#3B2409'),
+    'flare': ('#FF5C5C', '#450A0A'),
+    'flux': ('#46E7B6', '#0A3327'),
+    'quiet': ('#55B9FF', '#0C253D'),
+}
+
+
+def pack_round_header(round_code, prop_state: PropagationState | None = None) -> bytes:
+    """Pack a 16-bit round code followed by the 2-byte PropagationState."""
+    if isinstance(round_code, str):
+        code_int = int(round_code.strip().upper()[:4], 16)
+    else:
+        code_int = int(round_code)
+    if not 0 <= code_int <= 0xFFFF:
+        raise ValueError("Round code must fit in 16 bits")
+    state = prop_state if prop_state is not None else PropagationState()
+    return code_int.to_bytes(2, "big") + state.pack()
+
+
+def unpack_round_header(data: bytes) -> tuple[int, PropagationState | None]:
+    """Unpack a 2-byte legacy or 4-byte propagation-aware round header."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) not in (2, 4):
+        raise ValueError("Round header must be 2 or 4 bytes")
+    code_int = int.from_bytes(data[:2], "big")
+    prop = PropagationState.unpack(data[2:4]) if len(data) == 4 else None
+    return code_int, prop
 
 def sky_progress(total):
     """Return chart index, lit stars, and completed charts at this total."""
@@ -78,7 +108,8 @@ def presentation_model(data,receiver=None,now=None):
         receiver_lat=rx.get('lat'),receiver_lon=rx.get('lon'),
         band=rx.get('band') or data.get('band'),
         switch=switch, rx_state=rx.get('state') or 'idle',
-        mode=data.get('mode') or 'standby', pace=(data.get('timing') or {}).get('preset'))
+        mode=data.get('mode') or 'standby', pace=(data.get('timing') or {}).get('preset'),
+        prop=data.get('prop'), streaks=data.get('streaks') or {})
 
 
 
@@ -309,6 +340,24 @@ class BroadcastCanvas(QWidget):
         self.pill(p,508,43,'DEMO' if self.demo else 'LIVE',accent=BG,fill=GOLD if self.demo else MINT,w=125,h=34,size=16)
         self.text(p,125,77,'THE ON-AIR GAME SHOW',13,MUTED,True)
         self.fitted_text(p,700,42,d['title'],740,size=25,min_size=17,color=INK)
+        prop = d.get('prop')
+        if isinstance(prop, dict) and prop.get('pill_text'):
+            theme = prop.get('theme', 'normal')
+            accent_c, fill_c = _WEATHER_THEME_COLORS.get(theme, _WEATHER_THEME_COLORS['normal'])
+            pill_w = min(460, max(250, len(prop['pill_text']) * 11 + 32))
+            if theme in ('storm', 'flare'):
+                period = 1.0 if theme == 'flare' else 1.8
+                pulse = 0.5 + 0.5 * math.sin(2 * math.pi * now / period)
+                c = QColor(fill_c)
+                c.setAlphaF(0.65 + 0.35 * pulse)
+                p.save()
+                p.setPen(QPen(QColor(accent_c), 1.5 + pulse))
+                p.setBrush(c)
+                p.drawRoundedRect(QRectF(700, 77, pill_w, 28), 14, 14)
+                p.restore()
+                self.text(p, 700, 81, prop['pill_text'], 13, accent_c, True, max_width=pill_w, align='center')
+            else:
+                self.pill(p, 700, 77, prop['pill_text'], accent=accent_c, fill=fill_c, w=pill_w, h=28, size=13)
         if participants:
             self.text(p,1500,29,f'LAST HEARD  /  {len(participants)} IN PLAY',13,accent,True)
             latest=participants[-1]
@@ -420,7 +469,7 @@ class BroadcastCanvas(QWidget):
                 status=f'WAITING FOR {waiting[0].upper()}  ·  CO-OP TRAINING FORT IF NO OPPONENT JOINS'
             self.fitted_text(p,76,832,status,1170,size=16,min_size=12,color=MUTED)
         elif d.get('geo'):
-            geo=d['geo'];paint_geo_map(p,QRectF(76,522,1178,305),geo['markers'],reveal=geo.get('answer') if d['revealed'] else None)
+            geo=d['geo'];paint_geo_map(p,QRectF(76,522,1178,305),geo['markers'],reveal=geo.get('answer') if d['revealed'] else None,show_grey_line=bool(geo.get('show_grey_line')))
             self.text(p,76,838,'CHOOSE THE MAP MARKER  ·  A / B / C / D',16,MUTED,True)
         elif not options:
             self.text(p,76,572,'Next round starting soon',34,MUTED,True)

@@ -10,6 +10,7 @@ import json
 from functools import lru_cache
 from itertools import permutations
 from pathlib import Path
+import random
 
 BANK_FILE = Path(__file__).with_name('data') / 'ncvec-2026-v1.json'
 # Balanced across the four positions for the correct response (two each).
@@ -49,3 +50,28 @@ def trivia_questions():
 
 def trivia_identifier(index):
     return bank_rows()[index][0]
+
+
+_STORM_KEYWORDS = (
+    'propagat', 'ionospher', 'skip', 'solar', 'geomagnetic', 'flare',
+    'sunspot', 'muf', 'luf', 'f2', 'f-layer', 'e-layer', 'd-layer',
+    'nvis', 'blackout', 'antenna', 'dipole', 'yagi', 'swr', 'feedline',
+    'coax', 'balun', 'emergency', 'ares', 'races', 'emcomm', 'beacon',
+)
+
+
+def is_storm_weighted_question(question_text: str) -> bool:
+    low = str(question_text or '').lower()
+    return any(kw in low for kw in _STORM_KEYWORDS)
+
+
+def select_trivia_index(seen, *, prop_state=None, rng=None) -> int:
+    """Select an unseen trivia index, weighting propagation/antenna/emcomm during storms/blackouts."""
+    rows = bank_rows()
+    candidates = [i for i in range(len(rows)) if i not in seen] or list(range(len(rows)))
+    chooser = rng or random
+    mod = getattr(prop_state, 'code', None) if prop_state is not None else None
+    if mod in ('STORM', 'BLACKOUT'):
+        weights = [4 if is_storm_weighted_question(rows[i][1]) else 1 for i in candidates]
+        return chooser.choices(candidates, weights=weights, k=1)[0]
+    return chooser.choice(candidates)

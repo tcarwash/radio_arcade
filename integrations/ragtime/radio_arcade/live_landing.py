@@ -50,8 +50,14 @@ body:before{content:"";position:fixed;inset:0;pointer-events:none;background-ima
 #copy-code:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 #clock.last-call{color:var(--pink)}
 .brand-logo{width:clamp(82px,14vw,176px);height:auto;display:block}
+.weatherpill{font-size:12px;font-weight:850;letter-spacing:.06em;border-radius:50px;padding:8px 14px;border:1px solid #475569;background:#1e293b;color:#cbd5e1}
+.weatherpill.storm{background:#451a03;color:#fbbf24;border-color:#f59e0b;animation:wpulse 1.8s ease-in-out infinite}
+.weatherpill.flare{background:#450a0a;color:#f87171;border-color:#ef4444;animation:wpulse 1.0s ease-in-out infinite}
+.weatherpill.flux{background:#064e3b;color:#34d399;border-color:#10b981}
+.weatherpill.quiet{background:#0c253d;color:#60a5fa;border-color:#3b82f6}
+@keyframes wpulse{0%,100%{opacity:.85}50%{opacity:1;box-shadow:0 0 14px currentColor}}
 </style></head><body><main class="wrap">
-<header class="header"><div class="brand"><img class="brand-logo" src="/arcade-brand-logo.png" alt=""><div><h1>RADIO ARCADE <span style="color:var(--mint)">LIVE</span></h1><p>THE ON-AIR GAME SHOW</p></div></div><span class="livepill" id="status-pill">CONNECTING</span></header>
+<header class="header"><div class="brand"><img class="brand-logo" src="/arcade-brand-logo.png" alt=""><div><h1>RADIO ARCADE <span style="color:var(--mint)">LIVE</span></h1><p>THE ON-AIR GAME SHOW</p></div></div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="weatherpill hidden" id="weather-pill"></span><span class="livepill" id="status-pill">CONNECTING</span></div></header>
 <div class="hero"><section class="card" aria-labelledby="current-title"><div class="topline"><div><p class="overline">NOW PLAYING</p><div class="micro" id="game-title">Waiting for the show</div></div><span class="tag" id="phase">STANDBY</span></div><h2 class="prompt" id="current-title">Tuning into the game…</h2><div class="idle-panel hidden" id="idle-panel"><span class="idle-symbol">✦</span><h3>Between shows, still on the air.</h3><p>Welcome to the Radio Arcade! Check back for the next round of trivia, Globus Geography, DX Challenge and more. Your game controller is the Radio Arcade app or Ragtime plugin, with answers sent over amateur radio.</p><div class="standby-note" id="idle-history">The next tournament has not started yet.</div></div><div class="choices" id="choices"></div><div class="footerline">Play with the Radio Arcade desktop app or Ragtime plugin. This website does not transmit, vote, or submit answers.</div></section>
 <aside class="card"><p class="overline">ENTER YOUR GAME CODE</p><div class="codeblock"><div class="digit" id="short-code">— — — —</div><div class="codes" id="extended-code">Extended challenge code appears here when available</div><button id="copy-code" type="button" hidden>Copy game code</button> <span id="copy-status" role="status" class="minor"></span></div><p class="micro" style="margin:21px 0 6px" id="deadline-label">ROUND CLOCK</p><div class="time" id="clock">--:--</div><div class="show-date hidden" id="next-show-date"></div><div style="margin-top:10px" class="minor" id="round-label">Actual RF submissions are handled by your client.</div><!--WATCH--><p class="footnote">Spectate here; use your radio to compete. No account or app installation is required to watch.</p></aside></div>
 <section class="card" style="margin-top:20px" aria-labelledby="how-to-play"><h2 class="small-title" id="how-to-play">New here? Play along on the radio</h2>
@@ -147,6 +153,7 @@ function render(data){
  if(code!==playableCode)label('copy-status','');
  playableCode=code;el('copy-code').hidden=!code;
  label('status-pill',active?'LIVE NOW':'STANDBY');label('phase',active?(revealed?'REVEALED':data.activity==='vote'?'VOTING':'ANSWERS OPEN'):'OFF AIR');
+ const wp=el('weather-pill');if(wp){if(data.prop&&data.prop.pill_text){wp.textContent=data.prop.pill_text;wp.className='weatherpill '+(data.prop.theme||'normal');}else{wp.className='weatherpill hidden';}}
  label('game-title',active?data.title:'RADIO ARCADE LIVE');
  label('current-title',active?(data.prompt||'Ready for your next challenge'):'The Arcade Never Closes.');
  el('idle-panel').classList.toggle('hidden',active);

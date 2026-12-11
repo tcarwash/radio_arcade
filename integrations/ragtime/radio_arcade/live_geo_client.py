@@ -8,12 +8,13 @@ from .live_geography import mode_for_code, map_points
 
 
 class GeoMapWidget(QWidget):
-    def __init__(self,code,change,parent=None):
+    def __init__(self,code,change,parent=None,*,show_grey_line=False):
         super().__init__(parent)
         self.code=code
         self.markers=map_points(code)
         self.change=change
         self.selected=None
+        self.show_grey_line=show_grey_line
         self.setMinimumSize(550,270)
         self.setStyleSheet('background:#071b2c')
         self.setToolTip('Click one of the A-D location markers to choose an answer; no RF is transmitted')
@@ -25,7 +26,7 @@ class GeoMapWidget(QWidget):
         from PySide6.QtGui import QPainter
         painter=QPainter(self)
         painter.fillRect(self.rect(),Qt.GlobalColor.transparent)
-        paint_geo_map(painter,self._rect(),self.markers,selected=self.selected)
+        paint_geo_map(painter,self._rect(),self.markers,selected=self.selected,show_grey_line=self.show_grey_line)
         painter.end()
 
     def mousePressEvent(self,event):

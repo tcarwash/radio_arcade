@@ -371,6 +371,7 @@ function renderLeaderboard(scores=[], soloChallenges=[]) {
 }
 
 function setConnection(snapshot) {
+  updateLiveWeatherAndStreak(snapshot);
   loadBoardDensity(snapshot.callsign||"station");
   renderGlobalTx(snapshot);
   const status = $("#connection-status");
@@ -3736,3 +3737,50 @@ document.querySelector("#leaderboard-open")?.addEventListener("click",()=>{
   renderLeaderboard(state.snapshot?.leaderboard||[],state.snapshot?.solo_challenges||[]);
   document.querySelector("#leaderboard-dialog")?.showModal();
 });
+
+let _lastWeatherTheme = null;
+let _lastStreakCount = 0;
+
+function updateLiveWeatherAndStreak(snapshot) {
+  const pill = document.querySelector("#weather-pill");
+  const prop = snapshot?.prop || snapshot?.live?.prop;
+  if (pill) {
+    if (prop && prop.pill_text) {
+      const theme = prop.theme || "normal";
+      pill.textContent = prop.pill_text;
+      pill.className = `weather-pill ${theme}`;
+      pill.hidden = false;
+      if (_lastWeatherTheme !== null && _lastWeatherTheme !== theme) {
+        const frame = document.querySelector(".app-frame");
+        if (frame && (theme === "storm" || theme === "flare")) {
+          const cls = `hud-flash-${theme}`;
+          frame.classList.add(cls);
+          setTimeout(() => frame.classList.remove(cls), 1400);
+        }
+      }
+      _lastWeatherTheme = theme;
+    } else {
+      pill.hidden = true;
+    }
+  }
+  const badge = document.querySelector("#streak-badge");
+  const streaks = snapshot?.streaks || snapshot?.live?.streaks || {};
+  const call = String(snapshot?.callsign || "").trim().toUpperCase();
+  const info = call ? streaks[call] : null;
+  if (badge) {
+    const count = Number(info?.current_streak || 0);
+    if (count >= 2) {
+      const mult = Number(info?.multiplier || 1.0).toFixed(1);
+      badge.textContent = info?.badge_text || `STREAK ${count} (${mult}x)`;
+      badge.hidden = false;
+      if (count > _lastStreakCount && [3, 5, 10].includes(count)) {
+        badge.classList.remove("pop");
+        void badge.offsetWidth;
+        badge.classList.add("pop");
+      }
+    } else {
+      badge.hidden = true;
+    }
+    _lastStreakCount = count;
+  }
+}

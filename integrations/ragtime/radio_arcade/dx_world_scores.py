@@ -55,7 +55,13 @@ def validate_report(data):
         if (player,game_id) in seen:
             raise ValueError("duplicate score in report")
         seen.add((player,game_id))
-        scores.append((reporter,player,game_id,score,source))
+        sfi=entry.get("sfi")
+        kp=entry.get("kp")
+        if sfi is not None and (type(sfi) is not int or not 0<=sfi<=511):
+            raise ValueError("invalid sfi")
+        if kp is not None and (type(kp) is not int or not 0<=kp<=9):
+            raise ValueError("invalid kp")
+        scores.append((reporter,player,game_id,score,source,sfi,kp))
     return reporter,scores
 
 
@@ -73,7 +79,13 @@ class WorldScoreboard:
                 reporter TEXT NOT NULL, player TEXT NOT NULL,
                 game_id INTEGER NOT NULL, score INTEGER NOT NULL,
                 source TEXT NOT NULL, reported_at INTEGER NOT NULL,
+                sfi INTEGER, kp INTEGER,
                 PRIMARY KEY (reporter,player,game_id))""")
+            present={r[1] for r in self.db.execute("PRAGMA table_info(radio_arcade_world_scores)")}
+            if "sfi" not in present:
+                self.db.execute("ALTER TABLE radio_arcade_world_scores ADD COLUMN sfi INTEGER")
+            if "kp" not in present:
+                self.db.execute("ALTER TABLE radio_arcade_world_scores ADD COLUMN kp INTEGER")
 
     def close(self):
         with self._lock:self.db.close()
@@ -83,18 +95,19 @@ class WorldScoreboard:
         updated=0
         now=int(time.time())
         with self._lock,self.db:
-            for call,player,gid,score,source in scores:
+            for call,player,gid,score,source,sfi,kp in scores:
                 current=self.db.execute("""SELECT score FROM radio_arcade_world_scores
                     WHERE reporter=? AND player=? AND game_id=?""",
                     (call,player,gid)).fetchone()
                 if current and current["score"]>=score:
                     continue
                 self.db.execute("""INSERT INTO radio_arcade_world_scores
-                    (reporter,player,game_id,score,source,reported_at)
-                    VALUES (?,?,?,?,?,?) ON CONFLICT(reporter,player,game_id)
+                    (reporter,player,game_id,score,source,reported_at,sfi,kp)
+                    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(reporter,player,game_id)
                     DO UPDATE SET score=excluded.score,source=excluded.source,
-                                  reported_at=excluded.reported_at""",
-                    (call,player,gid,score,source,now))
+                                  reported_at=excluded.reported_at,
+                                  sfi=excluded.sfi,kp=excluded.kp""",
+                    (call,player,gid,score,source,now,sfi,kp))
                 updated+=1
         return {"ok":True,"reporter":reporter,"accepted":updated,
                 "received":len(scores),"unverified":True}
@@ -106,7 +119,8 @@ class WorldScoreboard:
             raise ValueError("invalid game ID")
         with self._lock:
             sql="""SELECT game_id,player,MAX(score) AS score,
-                    COUNT(DISTINCT reporter) AS reporters
+                    COUNT(DISTINCT reporter) AS reporters,
+                    MAX(sfi) AS sfi, MAX(kp) AS kp
                  FROM radio_arcade_world_scores"""
             params=[]
             if game_id is not None:

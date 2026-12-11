@@ -1331,3 +1331,80 @@ body { min-width: 320px; min-height: 100svh; overflow-x: hidden; font-size: 14px
   outline: 2px solid #00f5ff;
   outline-offset: 2px;
 }
+
+/* Band Weather Pill & Streak Badge */
+.weather-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  transition: background-color 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease;
+}
+.weather-pill.normal {
+  background: #1e293b;
+  color: #cbd5e1;
+  border: 1px solid #475569;
+}
+.weather-pill.storm {
+  background: #451a03;
+  color: #fbbf24;
+  border: 1px solid #f59e0b;
+  animation: weather-storm-pulse 1.8s ease-in-out infinite;
+}
+.weather-pill.flare {
+  background: #450a0a;
+  color: #f87171;
+  border: 1px solid #ef4444;
+  animation: weather-flare-pulse 1.0s ease-in-out infinite;
+}
+.weather-pill.flux {
+  background: #064e3b;
+  color: #34d399;
+  border: 1px solid #10b981;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.35);
+}
+.weather-pill.quiet {
+  background: #0c253d;
+  color: #60a5fa;
+  border: 1px solid #3b82f6;
+}
+.streak-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  background: #312e81;
+  color: #fde047;
+  border: 1px solid #eab308;
+  white-space: nowrap;
+}
+.streak-badge.pop {
+  animation: streak-pop 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.app-frame.hud-flash-storm {
+  box-shadow: inset 0 0 0 3px rgba(245, 158, 11, 0.85);
+}
+.app-frame.hud-flash-flare {
+  box-shadow: inset 0 0 0 3px rgba(239, 68, 68, 0.9);
+}
+@keyframes weather-storm-pulse {
+  0%, 100% { box-shadow: 0 0 4px rgba(245, 158, 11, 0.25); }
+  50% { box-shadow: 0 0 14px rgba(245, 158, 11, 0.7); }
+}
+@keyframes weather-flare-pulse {
+  0%, 100% { box-shadow: 0 0 4px rgba(239, 68, 68, 0.35); }
+  50% { box-shadow: 0 0 18px rgba(239, 68, 68, 0.9); }
+}
+@keyframes streak-pop {
+  0% { transform: scale(0.85); }
+  55% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}

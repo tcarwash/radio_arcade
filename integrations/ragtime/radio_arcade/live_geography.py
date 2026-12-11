@@ -9,8 +9,11 @@ answers need to be sent over RF: A-D is the existing one-byte reply.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
+import math
 from random import Random
+import time
 
 from .geo_challenge import question_pool, distance_km
 
@@ -86,3 +89,54 @@ def marker_near(lat, lon, code, *, max_distance_km=1100):
     distances=[distance_km(lat,lon,p.lat,p.lon) for p in markers_for_code(code)]
     nearest=min(range(len(distances)),key=distances.__getitem__)
     return chr(65+nearest) if distances[nearest]<=max_distance_km else None
+
+
+def _solar_subsolar(when: float | None = None) -> tuple[float, float]:
+    """Approximate subsolar (lat_deg, lon_deg) for a UTC unix timestamp."""
+    ts = time.time() if when is None else float(when)
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    doy = dt.timetuple().tm_yday
+    hours = dt.hour + dt.minute / 60.0 + dt.second / 3600.0
+    declination = 23.44 * math.sin(math.radians((360.0 / 365.0) * (doy - 81)))
+    subsolar_lon = 180.0 - hours * 15.0
+    while subsolar_lon > 180.0:
+        subsolar_lon -= 360.0
+    while subsolar_lon < -180.0:
+        subsolar_lon += 360.0
+    return declination, subsolar_lon
+
+
+def grey_line_points(when: float | None = None, steps: int = 72) -> list[tuple[float, float]]:
+    """Return (lat, lon) pairs tracing the active solar terminator (grey-line)."""
+    decl_deg, sub_lon_deg = _solar_subsolar(when)
+    decl = math.radians(decl_deg)
+    points: list[tuple[float, float]] = []
+    if abs(math.tan(decl)) < 1e-6:
+        for i in range(steps + 1):
+            lat = -85.0 + 170.0 * i / steps
+            lon = ((sub_lon_deg + 90.0 + 180.0) % 360.0) - 180.0
+            points.append((round(lat, 2), round(lon, 2)))
+        return points
+    for i in range(steps + 1):
+        lon = -180.0 + 360.0 * i / steps
+        ha = math.radians(lon - sub_lon_deg)
+        lat = math.degrees(math.atan(-math.cos(ha) / math.tan(decl)))
+        points.append((round(lat, 2), round(lon, 2)))
+    return points
+
+
+def is_near_grey_line(
+    lat: float,
+    lon: float,
+    when: float | None = None,
+    *,
+    threshold_deg: float = 12.0,
+) -> bool:
+    """Return True when (lat, lon) lies within threshold_deg of the solar terminator."""
+    decl_deg, sub_lon_deg = _solar_subsolar(when)
+    lat_r = math.radians(lat)
+    decl_r = math.radians(decl_deg)
+    ha_r = math.radians(lon - sub_lon_deg)
+    sin_alt = math.sin(lat_r) * math.sin(decl_r) + math.cos(lat_r) * math.cos(decl_r) * math.cos(ha_r)
+    alt_deg = math.degrees(math.asin(max(-1.0, min(1.0, sin_alt))))
+    return abs(alt_deg) <= threshold_deg
